@@ -1,3 +1,4 @@
+import csv
 from typing import Dict, Set, Tuple
 import typer
 
@@ -8,6 +9,7 @@ def main(
     alias: str = "",
     overwrites: str = "",
     out: str = "synthetic.fasta",
+    fallback_report: str = "",
 ):
     import numpy as np
     from pango_aliasor.aliasor import Aliasor
@@ -46,14 +48,12 @@ def main(
     for i, c in enumerate(reference):
         ref_vec[i] = char_to_int(c)
 
-    def mutations(lineage):
+    def mutations(seqr):
         """
         Given a lineage, return a dict of mutations
         (pos, char) -> freq, non-N count
         """
         muts = {}
-        seq = npzfile[lineage]
-        seqr = seq.reshape(-1, 6)[:, :5]
         seqx = np.argmax(seqr, axis=1)
         mut_pos = np.nonzero(seqx - ref_vec)[0]
         for i in mut_pos:
@@ -87,29 +87,49 @@ def main(
                 raise
             return compressed
 
-    def reversion_check(lineage, muts):
-        """
-        Check if mutations are reverted in lineage
-        Takes in set of (pos, char) tuples
-        Checks which have evidence for reversion
-        """
+    def resolve_calls(lineage, parent_lineage, inherited):
         try:
-            seq = npzfile[lineage]
+            counts = npzfile[lineage].reshape(-1, 6)[:, :5]
         except KeyError:
-            return {}
+            return inherited
 
-        seqr = seq.reshape(-1, 6)[:, :5]
+        calls = dict(inherited)
+        for (pos, char), (freq, total) in mutations(counts).items():
+            if freq > 0.9 or (freq >= 0.7 and total < 11):
+                calls[pos] = char
 
-        mut_dict = {}
-        for pos, char in muts:
-            mut_dict[(pos, char)] = (
-                seqr[pos - 1, char_to_int(char)],
-                seqr[pos - 1].sum(),
-            )
+        for pos, base in inherited:
+            row = counts[pos - 1]
+            total = row.sum()
+            # Position 44 has artefactual flipping.
+            depth, limit = (15, 0.1) if pos == 44 else (3, 0.2)
+            if total <= depth or row[char_to_int(base)] / total >= limit:
+                calls[pos] = base
+                continue
+            if calls[pos] != base:
+                continue
 
-        return mut_dict
+            ref = reference[pos - 1]
+            support = row[char_to_int(ref)]
+            if support == row.max():
+                del calls[pos]
+                continue
+
+            # Apply the reversion confidence threshold to a third nucleotide.
+            # New gaps still require the ordinary mutation threshold.
+            winner = int(row.argmax())
+            if winner != 4 and row[winner] / total > 1 - limit:
+                calls[pos] = int_to_char(winner)
+            if fallback_report:
+                override = dict(overwrite_dict.get(lineage, set())).get(pos)
+                fallbacks[lineage, pos, base] = (
+                    parent_lineage, ref, *row, support, total,
+                    override or "", override or calls[pos],
+                )
+        return set(calls.items())
 
     muts: dict[str, set] = {}
+    fallbacks = {}
 
     def defining_mutations(lineage):
         """
@@ -127,22 +147,7 @@ def main(
                 defining_mutations(parent_lineage)
             lineage_muts = set(muts[parent_lineage])
 
-        for mut, (present, total) in reversion_check(lineage, lineage_muts).items():
-            # Position 44 has artefactual flipping, require stricter thresholds
-            if mut[0] == 44:
-                if total > 15 and present / total < 0.1:
-                    lineage_muts.remove(mut)
-            elif total > 3 and present / total < 0.2:
-                lineage_muts.remove(mut)
-
-        try:
-            lineage_mutations = mutations(lineage)
-        except KeyError:
-            lineage_mutations = {}
-
-        for (pos, char), (freq, count) in lineage_mutations.items():
-            if freq > 0.9 or freq >= 0.7 and count < 11:
-                lineage_muts.add((pos, char))
+        lineage_muts = resolve_calls(lineage, parent_lineage, lineage_muts)
 
         for pos, char in overwrite_dict.get(lineage, set()):
             # Remove any mutations at overwrite position
@@ -240,6 +245,17 @@ def main(
             f.write(f">{lineage}\n")
             f.write(clean_synthetic(lineage))
             f.write("\n")
+
+    if fallback_report:
+        with open(fallback_report, "w", newline="") as report:
+            writer = csv.writer(report, delimiter="\t", lineterminator="\n")
+            writer.writerow([
+                "lineage", "pos", "inherited", "parent", "reference",
+                "A", "C", "G", "T", "deletion", "ref_count", "called",
+                "override", "final",
+            ])
+            for key, values in sorted(fallbacks.items()):
+                writer.writerow((*key, *values))
 
 
 if __name__ == "__main__":

@@ -33,11 +33,12 @@ def process_dataframe(filepath, sep, col_to_canonicalize, col_to_keep=None):
 )
 @click.option("--pango-in", default="pre-processed/designations.csv")
 @click.option("--pango-designations", default="pre-processed/pango_designations.csv")
+@click.option("--exclude-strains", type=click.Path(exists=True), required=True)
 @click.option(
     "--pango-designated-strains", default="pre-processed/pango_designated_strains.txt"
 )
 def format(
-    metadata_strainnames, pango_in, pango_designations, pango_designated_strains
+    metadata_strainnames, pango_in, pango_designations, pango_designated_strains, exclude_strains
 ):
     with concurrent.futures.ThreadPoolExecutor() as executor:
         # Submit processing tasks for both files
@@ -51,6 +52,9 @@ def format(
         pango_des = future_pango.result()
 
     joined = meta_strains.join(pango_des, how="inner")
+    with open(exclude_strains) as f:
+        excluded = {line.strip() for line in f if line.strip() and not line.startswith("#")}
+    joined = joined[~joined["strain"].isin(excluded)]
 
     joined[["strain", "lineage"]].to_csv(pango_designations, index=False)
     joined[["strain"]].to_csv(pango_designated_strains, header=False, index=False)

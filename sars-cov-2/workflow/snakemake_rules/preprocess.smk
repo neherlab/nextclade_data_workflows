@@ -148,6 +148,7 @@ rule pango_strain_rename:
         metadata_strainnames="pre-processed/metadata_strainnames.tsv.zst",
         pango="pre-processed/designations.csv",
         script="scripts/pango_strain_rename.py",
+        exclude_strains="profiles/clades/excluded_designated_strains.txt",
     output:
         pango_designations="pre-processed/pango_designations_nextstrain_names.csv",
         pango_designated_strains="pre-processed/pango_designated_strains_nextstrain_names.txt",
@@ -156,6 +157,7 @@ rule pango_strain_rename:
         python3 {input.script} \
         --metadata-strainnames {input.metadata_strainnames} \
         --pango-in {input.pango} \
+        --exclude-strains {input.exclude_strains} \
         --pango-designations {output.pango_designations} \
         --pango-designated-strains {output.pango_designated_strains} \
         2>&1
